@@ -1,0 +1,97 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: legal_rag_postgres
+    environment:
+      POSTGRES_USER: legalrag_user
+      POSTGRES_PASSWORD: legalrag_password
+      POSTGRES_DB: legalrag_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U legalrag_user -d legalrag_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - legal_rag_network
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: legal_rag_ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - legal_rag_network
+    # Uncomment for GPU support
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: legal_rag_backend
+    environment:
+      - DATABASE_URL=postgresql://legalrag_user:legalrag_password@postgres:5432/legalrag_db
+      - LLM_BASE_URL=http://ollama:11434
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/app
+      - legal_rag_documents:/data/documents
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    networks:
+      - legal_rag_network
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: legal_rag_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - legal_rag_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  ollama_data:
+    driver: local
+  legal_rag_documents:
+    driver: local
+
+networks:
+  legal_rag_network:
+    driver: bridge
+    internal: false  # Set to true for air-gapped mode
